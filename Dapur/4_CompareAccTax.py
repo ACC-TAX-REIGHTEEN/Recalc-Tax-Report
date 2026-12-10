@@ -317,7 +317,7 @@ def reconcile_acc_coretax(
                     continue
                 sim = name_similarity(a["norm_entity"], c["norm_entity"])
                 if sim >= 0.80:
-                    amt_diff = abs(a["net"] - c["dpp"])
+                    amt_diff = abs(round(a["net"] - c["dpp"], 2))
                     candidate_pairs.append((-sim, amt_diff, i, j, sim))
 
         candidate_pairs.sort()
@@ -326,6 +326,29 @@ def reconcile_acc_coretax(
                 used_a.add(i)
                 used_c.add(j)
                 pairs.append((a_list[i], c_list[j], "Kemiripan Nama", round(sim * 100, 1)))
+
+        fallback_pairs = []
+        for i, a in enumerate(a_list):
+            if i in used_a:
+                continue
+            if abs(a["net"]) == 0:
+                continue
+            for j, c in enumerate(c_list):
+                if j in used_c:
+                    continue
+                if abs(c["dpp"]) == 0:
+                    continue
+                amt_diff = abs(round(a["net"] - c["dpp"], 2))
+                if amt_diff <= 10.0:
+                    sim = name_similarity(a["norm_entity"], c["norm_entity"])
+                    fallback_pairs.append((amt_diff, -sim, i, j, sim))
+
+        fallback_pairs.sort()
+        for _, _, i, j, sim in fallback_pairs:
+            if i not in used_a and j not in used_c:
+                used_a.add(i)
+                used_c.add(j)
+                pairs.append((a_list[i], c_list[j], "Tanggal & Nominal", round(sim * 100, 1)))
 
         for a, c, method, score in pairs:
             diff = round(a["net"] - c["dpp"], 2)
