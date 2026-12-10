@@ -1,3 +1,4 @@
+import configparser
 import os
 import re
 import warnings
@@ -6,6 +7,76 @@ import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from openpyxl.utils import get_column_letter
 import pandas as pd
+
+
+def parse_bool_config(val, default=True):
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s in ("ya", "yes", "true", "1", "on"):
+        return True
+    if s in ("no", "tidak", "false", "0", "off"):
+        return False
+    return default
+
+
+def load_analisis_config(config_filename="config.conf"):
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        config_filename,
+        os.path.join(script_dir, config_filename),
+        os.path.join(os.path.dirname(script_dir), config_filename),
+    ]
+    config_path = None
+    for path in candidates:
+        if os.path.exists(path):
+            config_path = path
+            break
+
+    allow_cash = True
+    allow_nocash = True
+
+    if config_path is None:
+        print(f"--> Peringatan: File {config_filename} tidak ditemukan, menggunakan default (anac_cash=Ya, anac_nocash=Ya)")
+        return allow_cash, allow_nocash
+
+    cfg = configparser.ConfigParser()
+    cfg.read(config_path, encoding="utf-8")
+
+    section_name = None
+    for sec in cfg.sections():
+        if sec.strip().upper() == "ANALISISACC":
+            section_name = sec
+            break
+
+    if section_name is not None:
+        raw_cash = cfg.get(section_name, "anac_cash", fallback="Ya")
+        raw_nocash = cfg.get(section_name, "anac_nocash", fallback="Ya")
+        allow_cash = parse_bool_config(raw_cash, default=True)
+        allow_nocash = parse_bool_config(raw_nocash, default=True)
+        print(f"--> Konfigurasi [{section_name}] dimuat dari {config_path}: anac_cash={'Ya' if allow_cash else 'No'}, anac_nocash={'Ya' if allow_nocash else 'No'}")
+    else:
+        print(f"--> Peringatan: Seksi [ANALISISACC] tidak ditemukan di {config_path}, menggunakan default (Ya/Ya)")
+
+    return allow_cash, allow_nocash
+
+
+def is_cash_keterangan(ket_bersih):
+    if not ket_bersih:
+        return False
+    s = str(ket_bersih).upper().strip()
+    return bool(re.search(r"(?<![A-Z])CASH(?![A-Z])", s))
+
+
+def filter_records_by_config(records, allow_cash, allow_nocash):
+    filtered = []
+    for item in records:
+        cash_flag = is_cash_keterangan(item["Keterangan_Bersih"])
+        if cash_flag and allow_cash:
+            filtered.append(item)
+        elif not cash_flag and allow_nocash:
+            filtered.append(item)
+    return filtered
 
 
 def parse_tanggal_ddmmyy(val):
@@ -220,10 +291,16 @@ def write_source_sheet(ws, rows, raw_faktur_text=False):
     auto_fit_columns(ws, custom_widths={3: 30, 4: 42})
 
 
-def process_analisis_acc(input_file="Bukbes_temp.xlsx", output_file="data_analisis_acc.xlsx"):
+def process_analisis_acc(
+    input_file="Bukbes_temp.xlsx",
+    output_file="data_analisis_acc.xlsx",
+    config_file="config.conf",
+):
     if not os.path.exists(input_file):
         print(f"--> File tidak ditemukan: {input_file}")
         return
+
+    allow_cash, allow_nocash = load_analisis_config(config_file)
 
     calc_sheets = ["Penjualan", "Potongan Penjualan", "Sales Term Discount IDR"]
     retur_sheet = "Retur Penjualan"
@@ -235,8 +312,10 @@ def process_analisis_acc(input_file="Bukbes_temp.xlsx", output_file="data_analis
     for s_name in calc_sheets:
         if s_name in available_sheets:
             df = read_sheet_adaptive(input_file, s_name)
-            sheet_records[s_name] = normalize_sheet_rows(df, keep_raw_faktur=False)
-            print(f"--> Membaca sheet '{s_name}': {len(sheet_records[s_name])} baris valid")
+            raw_rows = normalize_sheet_rows(df, keep_raw_faktur=False)
+            filtered_rows = filter_records_by_config(raw_rows, allow_cash, allow_nocash)
+            sheet_records[s_name] = filtered_rows
+            print(f"--> Membaca sheet '{s_name}': {len(filtered_rows)}/{len(raw_rows)} baris lolos filter")
         else:
             sheet_records[s_name] = []
             print(f"--> Peringatan: Sheet '{s_name}' tidak ditemukan")
@@ -244,8 +323,9 @@ def process_analisis_acc(input_file="Bukbes_temp.xlsx", output_file="data_analis
     retur_records = []
     if retur_sheet in available_sheets:
         df_retur = read_sheet_adaptive(input_file, retur_sheet)
-        retur_records = normalize_sheet_rows(df_retur, keep_raw_faktur=True)
-        print(f"--> Membaca sheet '{retur_sheet}' (data asli): {len(retur_records)} baris valid")
+        raw_retur = normalize_sheet_rows(df_retur, keep_raw_faktur=True)
+        retur_records = filter_records_by_config(raw_retur, allow_cash, allow_nocash)
+        print(f"--> Membaca sheet '{retur_sheet}' (data asli): {len(retur_records)}/{len(raw_retur)} baris lolos filter")
 
     grouped = {}
     for s_name in calc_sheets:
@@ -474,4 +554,4 @@ def process_analisis_acc(input_file="Bukbes_temp.xlsx", output_file="data_analis
 
 
 if __name__ == "__main__":
-    process_analisis_acc("Bukbes_temp.xlsx", "data_analisis_acc.xlsx")
+    process_analisis_acc("Bukbes_temp.xlsx", "data_analisis_acc.xlsx", "config.conf")
